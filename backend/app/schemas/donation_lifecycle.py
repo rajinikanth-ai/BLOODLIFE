@@ -286,7 +286,7 @@ class DeferralPolicyUpdate(BaseModel):
 class NotificationDetailedResponse(BaseModel):
     id: int
     recipient_user_id: int
-    request_id: int
+    request_id: Optional[int] = None
     notification_type: str
     title: str
     message: str
