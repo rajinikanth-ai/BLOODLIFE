@@ -60,6 +60,18 @@ export interface AccountAuditEntry {
   created_at: string
 }
 
+export interface AdminAccountDetails {
+  account: Record<string, unknown>
+  donor_profile: Record<string, unknown> | null
+  blood_requests: Array<Record<string, unknown>>
+  responses: Array<Record<string, unknown>>
+  donation_history: Array<Record<string, unknown>>
+  certificates: Array<Record<string, unknown>>
+  notifications: Array<Record<string, unknown>>
+  verification_records: Array<Record<string, unknown>>
+  account_audit: Array<Record<string, unknown>>
+}
+
 export type AccountReviewAction =
   | 'approve'
   | 'reject'
@@ -101,6 +113,11 @@ export const reviewAccount = async (
 
 export const getAccountAuditHistory = async (userId: number): Promise<AccountAuditEntry[]> => {
   const response = await api.get<AccountAuditEntry[]>(`/api/admin/accounts/${userId}/audit`)
+  return response.data
+}
+
+export const getAdminAccountDetails = async (userId: number): Promise<AdminAccountDetails> => {
+  const response = await api.get<AdminAccountDetails>(`/api/admin/accounts/${userId}`)
   return response.data
 }
 

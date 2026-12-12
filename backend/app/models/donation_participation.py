@@ -17,7 +17,7 @@ class DonationParticipation(Base):
 
     __table_args__ = (
         CheckConstraint(
-            "status IN ('PENDING', 'ACCEPTED', 'DECLINED', 'DONATION_REPORTED', 'REQUESTER_CONFIRMED', 'REQUESTER_REJECTED', 'VERIFICATION_PENDING', 'ADMIN_APPROVED', 'ADMIN_REJECTED', 'CLARIFICATION_REQUIRED', 'COMPLETED', 'CANCELLED', 'CERTIFICATE_ISSUED', 'CERTIFICATE_REVOKED')",
+            "status IN ('PENDING', 'ACCEPTED', 'DECLINED', 'DONATION_REPORTED', 'REQUESTER_CONFIRMED', 'REQUESTER_REJECTED', 'VERIFICATION_PENDING', 'ADMIN_APPROVED', 'ADMIN_REJECTED', 'CLARIFICATION_REQUIRED', 'COMPLETED', 'CANCELLED', 'EXPIRED', 'CERTIFICATE_ISSUED', 'CERTIFICATE_REVOKED')",
             name="check_participation_status"
         ),
         UniqueConstraint(
@@ -59,6 +59,7 @@ class DonationParticipation(Base):
 
     accepted_at = Column(DateTime(timezone=True), nullable=True)
     declined_at = Column(DateTime(timezone=True), nullable=True)
+    expired_at = Column(DateTime(timezone=True), nullable=True)
     donation_reported_at = Column(DateTime(timezone=True), nullable=True)
 
     donation_date = Column(Date, nullable=True)

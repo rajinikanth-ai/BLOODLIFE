@@ -98,6 +98,7 @@ class NearbyDonorResponse(BaseModel):
     latitude: Optional[float] = None
     longitude: Optional[float] = None
     is_available: bool
+    is_verified: bool = False
     distance_km: Optional[float] = None
 
     model_config = ConfigDict(from_attributes=True)

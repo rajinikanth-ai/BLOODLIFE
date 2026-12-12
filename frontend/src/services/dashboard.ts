@@ -88,6 +88,7 @@ export interface NearbyDonor {
   longitude: number | null
 
   is_available: boolean
+  is_verified: boolean
   distance_km: number | null
 }
 
@@ -118,7 +119,11 @@ export interface BloodRequest {
   id: number
   requester_id: number
   blood_group: BloodGroup
-  component_type?: 'RED_BLOOD_CELLS' | 'PLASMA' | 'PLATELETS' | 'WHOLE_BLOOD'
+  component_type?: 'RED_BLOOD_CELLS' | 'PRBC' | 'PLASMA' | 'PLATELETS' | 'WHOLE_BLOOD' | 'CRYOPRECIPITATE'
+  component_types?: Array<'RED_BLOOD_CELLS' | 'PRBC' | 'PLASMA' | 'PLATELETS' | 'WHOLE_BLOOD' | 'CRYOPRECIPITATE'>
+  eligible_donor_count?: number
+  delivered_notification_count?: number
+  current_search_radius_km?: number
   request_classification?: 'EMERGENCY' | 'SCHEDULED'
   expires_at?: string | null
   units_required: number
@@ -141,7 +146,8 @@ export interface BloodRequest {
 
 export interface BloodRequestInput {
   blood_group: BloodGroup
-  component_type: 'RED_BLOOD_CELLS' | 'PLASMA' | 'PLATELETS' | 'WHOLE_BLOOD'
+  component_type: 'RED_BLOOD_CELLS' | 'PRBC' | 'PLASMA' | 'PLATELETS' | 'WHOLE_BLOOD' | 'CRYOPRECIPITATE'
+  component_types: Array<'RED_BLOOD_CELLS' | 'PRBC' | 'PLASMA' | 'PLATELETS' | 'WHOLE_BLOOD' | 'CRYOPRECIPITATE'>
   request_classification: 'EMERGENCY' | 'SCHEDULED'
   units_required: number
   hospital_name: string
@@ -170,6 +176,22 @@ export interface BloodNotification {
   is_read: boolean
   created_at: string
   read_at: string | null
+  delivery_channel: string
+  delivery_status: string
+  delivery_attempts: number
+  sent_at: string | null
+  delivered_at: string | null
+  failed_at: string | null
+  failure_reason: string | null
+}
+
+export interface SpecificDonorRequestResult {
+  request_id: number
+  participation_id: number
+  status: string
+  delivery_status: string
+  already_exists: boolean
+  eligibility_explanations: string[]
 }
 
 export interface UnreadCount {
@@ -271,6 +293,31 @@ export const getOpenRequests = async (params?: {
 
 export const createBloodRequest = async (data: BloodRequestInput) => {
   const response = await api.post<BloodRequest>('/api/requests', data)
+  return response.data
+}
+
+export const requestSpecificDonor = async (
+  requestId: number,
+  donorProfileId: number,
+): Promise<SpecificDonorRequestResult> => {
+  const response = await api.post<SpecificDonorRequestResult>(
+    `/api/requests/${requestId}/donors/${donorProfileId}`,
+  )
+  return response.data
+}
+
+export const escalateRequestSearchRadius = async (
+  requestId: number,
+  radiusKm: 50 | 100,
+): Promise<{
+  request_id: number
+  current_search_radius_km: number
+  eligible_donor_count: number
+  delivered_notification_count: number
+}> => {
+  const response = await api.post(`/api/requests/${requestId}/escalate`, null, {
+    params: { radius_km: radiusKm },
+  })
   return response.data
 }
 

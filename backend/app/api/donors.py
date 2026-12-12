@@ -330,10 +330,15 @@ def find_nearby_donors(
             search_lat, search_lon = coords
 
     # Eligible donors: available, consenting, not the current user
-    query = db.query(DonorProfile).filter(
+    query = db.query(DonorProfile, User).join(
+        User,
+        User.id == DonorProfile.user_id,
+    ).filter(
         DonorProfile.user_id != current_user.id,
         DonorProfile.is_available.is_(True),
-        DonorProfile.discovery_consent.is_(True)
+        DonorProfile.discovery_consent.is_(True),
+        User.is_active.is_(True),
+        User.account_approval_status == "APPROVED",
     )
 
     if blood_group:
@@ -354,7 +359,7 @@ def find_nearby_donors(
     donors = query.all()
     nearby_donors = []
 
-    for donor in donors:
+    for donor, donor_user in donors:
         donor_lat = donor.latitude
         donor_lon = donor.longitude
 
@@ -388,9 +393,10 @@ def find_nearby_donors(
                     "latitude": round(donor_lat, 2),
                     "longitude": round(donor_lon, 2),
                     "is_available": donor.is_available,
+                    "is_verified": donor_user.is_verified,
                     "distance_km": round(dist, 2)
                 })
-        elif city and donor.city:
+        elif (search_lat is None or search_lon is None) and city and donor.city:
             clean_search_city = city.strip().lower()
             clean_donor_city = donor.city.strip().lower()
 
@@ -403,6 +409,7 @@ def find_nearby_donors(
                     "latitude": round(donor_lat, 2) if donor_lat is not None else None,
                     "longitude": round(donor_lon, 2) if donor_lon is not None else None,
                     "is_available": donor.is_available,
+                    "is_verified": donor_user.is_verified,
                     "distance_km": None
                 })
 

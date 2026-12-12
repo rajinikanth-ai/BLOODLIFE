@@ -1,5 +1,6 @@
 
 from sqlalchemy.orm import Session
+from datetime import datetime, timezone
 
 from app.models.notification import Notification
 from app.models.user import User
@@ -38,7 +39,7 @@ def create_blood_match_notification(
             and getattr(obj, "recipient_user_id", None) == user.id
             and getattr(obj, "notification_type", None) == "blood_request_match"
         ):
-            return False
+            return getattr(obj, "delivery_status", None) == "DELIVERED"
 
     existing = db.query(Notification).filter(
         Notification.request_id == blood_request.id,
@@ -47,7 +48,7 @@ def create_blood_match_notification(
     ).first()
 
     if existing:
-        return False
+        return existing.delivery_status == "DELIVERED"
 
     notification = Notification(
         recipient_user_id=user.id,
@@ -60,7 +61,12 @@ def create_blood_match_notification(
             f"City: {blood_request.city}. "
             "Please review the request and confirm your availability."
         ),
-        is_read=False
+        is_read=False,
+        delivery_channel="IN_APP",
+        delivery_status="DELIVERED",
+        delivery_attempts=1,
+        sent_at=datetime.now(timezone.utc),
+        delivered_at=datetime.now(timezone.utc),
     )
 
     db.add(notification)
@@ -70,12 +76,9 @@ def create_blood_match_notification(
 def create_requester_match_notification(
     db: Session,
     blood_request: BloodRequest,
-    match_count: int
+    match_count: int,
+    notified_count: int = 0,
 ) -> bool:
-
-    if match_count <= 0:
-        return False
-
     requester = db.query(User).filter(
         User.id == blood_request.requester_id,
         User.is_active.is_(True)
@@ -92,12 +95,19 @@ def create_requester_match_notification(
         Notification.notification_type == "donor_match_found"
     ).first()
 
-    message = (
-        f"BloodLife found {match_count} compatible donor profile(s) "
-        f"for your {blood_request.blood_group} blood request "
-        f"at {blood_request.hospital_name}, {blood_request.city}. "
-        "Please wait for donor confirmation."
-    )
+    if match_count:
+        message = (
+            f"BloodLife identified {match_count} eligible donor profile(s) for "
+            f"your {blood_request.blood_group} request. {notified_count} in-app "
+            "notification(s) were delivered to donor inboxes. Donor responses "
+            "will appear in request tracking."
+        )
+    else:
+        message = (
+            "BloodLife did not find an eligible donor profile for this request "
+            "in the current search radius. Consider escalating the radius or "
+            "contacting the hospital blood bank."
+        )
 
     if existing:
         existing.message = message
@@ -107,9 +117,14 @@ def create_requester_match_notification(
         recipient_user_id=requester.id,
         request_id=blood_request.id,
         notification_type="donor_match_found",
-        title="Compatible Donor Found",
+        title="Donor Matching Update",
         message=message,
-        is_read=False
+        is_read=False,
+        delivery_channel="IN_APP",
+        delivery_status="DELIVERED",
+        delivery_attempts=1,
+        sent_at=datetime.now(timezone.utc),
+        delivered_at=datetime.now(timezone.utc),
     )
 
     db.add(notification)

@@ -110,6 +110,10 @@ def migrate_database_schema():
                         conn.execute(text("ALTER TABLE blood_requests ADD COLUMN IF NOT EXISTS contact_phone VARCHAR(30)"))
                     if "component_type" not in br_cols:
                         conn.execute(text("ALTER TABLE blood_requests ADD COLUMN IF NOT EXISTS component_type VARCHAR(30) NOT NULL DEFAULT 'RED_BLOOD_CELLS'"))
+                    if "component_types_csv" not in br_cols:
+                        conn.execute(text("ALTER TABLE blood_requests ADD COLUMN IF NOT EXISTS component_types_csv VARCHAR(200) NOT NULL DEFAULT 'RED_BLOOD_CELLS'"))
+                    if "current_search_radius_km" not in br_cols:
+                        conn.execute(text("ALTER TABLE blood_requests ADD COLUMN IF NOT EXISTS current_search_radius_km INTEGER NOT NULL DEFAULT 25"))
                     if "request_classification" not in br_cols:
                         conn.execute(text("ALTER TABLE blood_requests ADD COLUMN IF NOT EXISTS request_classification VARCHAR(20) NOT NULL DEFAULT 'EMERGENCY'"))
                     if "expires_at" not in br_cols:
@@ -207,6 +211,28 @@ def migrate_database_schema():
                         "ON users (registration_reference)"
                     ))
                     if insp.has_table("notifications"):
+                        n_cols = {c["name"] for c in insp.get_columns("notifications")}
+                        for col_name, col_type in [
+                            ("delivery_channel", "VARCHAR(20) NOT NULL DEFAULT 'IN_APP'"),
+                            ("delivery_status", "VARCHAR(20) NOT NULL DEFAULT 'DELIVERED'"),
+                            ("delivery_attempts", "INTEGER NOT NULL DEFAULT 1"),
+                            ("sent_at", "TIMESTAMPTZ"),
+                            ("delivered_at", "TIMESTAMPTZ"),
+                            ("failed_at", "TIMESTAMPTZ"),
+                            ("failure_reason", "TEXT"),
+                        ]:
+                            if col_name not in n_cols:
+                                conn.execute(text(
+                                    f"ALTER TABLE notifications ADD COLUMN IF NOT EXISTS {col_name} {col_type}"
+                                ))
+                        conn.execute(text(
+                            "UPDATE notifications SET delivered_at = created_at "
+                            "WHERE delivery_status = 'DELIVERED' AND delivered_at IS NULL"
+                        ))
+                        conn.execute(text(
+                            "UPDATE notifications SET sent_at = created_at "
+                            "WHERE delivery_status = 'DELIVERED' AND sent_at IS NULL"
+                        ))
                         conn.execute(text(
                             "ALTER TABLE notifications ALTER COLUMN request_id DROP NOT NULL"
                         ))
@@ -248,9 +274,20 @@ def migrate_database_schema():
                         ("admin_notes", "VARCHAR(500)"),
                         ("clarification_requested_at", "TIMESTAMPTZ"),
                         ("clarification_notes", "VARCHAR(500)"),
+                        ("expired_at", "TIMESTAMPTZ"),
                     ]:
                         if col_name not in p_cols:
                             conn.execute(text(f"ALTER TABLE donation_participations ADD COLUMN IF NOT EXISTS {col_name} {col_type}"))
+                    conn.execute(text(
+                        "ALTER TABLE donation_participations DROP CONSTRAINT IF EXISTS check_participation_status"
+                    ))
+                    conn.execute(text(
+                        "ALTER TABLE donation_participations ADD CONSTRAINT check_participation_status "
+                        "CHECK (status IN ('PENDING', 'ACCEPTED', 'DECLINED', 'DONATION_REPORTED', "
+                        "'REQUESTER_CONFIRMED', 'REQUESTER_REJECTED', 'VERIFICATION_PENDING', "
+                        "'ADMIN_APPROVED', 'ADMIN_REJECTED', 'CLARIFICATION_REQUIRED', 'COMPLETED', "
+                        "'CANCELLED', 'EXPIRED', 'CERTIFICATE_ISSUED', 'CERTIFICATE_REVOKED'))"
+                    ))
                 if insp.has_table("certificates"):
                     c_cols = {c["name"] for c in insp.get_columns("certificates")}
                     for col_name, col_type in [
@@ -281,6 +318,10 @@ def migrate_database_schema():
                 conn.execute(text("ALTER TABLE blood_requests ADD COLUMN cancellation_reason VARCHAR(500)"))
             if "component_type" not in cols:
                 conn.execute(text("ALTER TABLE blood_requests ADD COLUMN component_type VARCHAR(30) NOT NULL DEFAULT 'RED_BLOOD_CELLS'"))
+            if "component_types_csv" not in cols:
+                conn.execute(text("ALTER TABLE blood_requests ADD COLUMN component_types_csv VARCHAR(200) NOT NULL DEFAULT 'RED_BLOOD_CELLS'"))
+            if "current_search_radius_km" not in cols:
+                conn.execute(text("ALTER TABLE blood_requests ADD COLUMN current_search_radius_km INTEGER NOT NULL DEFAULT 25"))
             if "request_classification" not in cols:
                 conn.execute(text("ALTER TABLE blood_requests ADD COLUMN request_classification VARCHAR(20) NOT NULL DEFAULT 'EMERGENCY'"))
             if "expires_at" not in cols:
@@ -411,6 +452,26 @@ def migrate_database_schema():
                     FROM notifications_legacy
                 """))
                 conn.execute(text("DROP TABLE notifications_legacy"))
+            notif_cols = [row[1] for row in conn.execute(text("PRAGMA table_info(notifications)")).fetchall()]
+            for col_name, col_type in [
+                ("delivery_channel", "VARCHAR(20) NOT NULL DEFAULT 'IN_APP'"),
+                ("delivery_status", "VARCHAR(20) NOT NULL DEFAULT 'DELIVERED'"),
+                ("delivery_attempts", "INTEGER NOT NULL DEFAULT 1"),
+                ("sent_at", "DATETIME"),
+                ("delivered_at", "DATETIME"),
+                ("failed_at", "DATETIME"),
+                ("failure_reason", "TEXT"),
+            ]:
+                if col_name not in notif_cols:
+                    conn.execute(text(f"ALTER TABLE notifications ADD COLUMN {col_name} {col_type}"))
+            conn.execute(text(
+                "UPDATE notifications SET delivered_at = created_at "
+                "WHERE delivery_status = 'DELIVERED' AND delivered_at IS NULL"
+            ))
+            conn.execute(text(
+                "UPDATE notifications SET sent_at = created_at "
+                "WHERE delivery_status = 'DELIVERED' AND sent_at IS NULL"
+            ))
             dp_cols = [r[1] for r in conn.execute(text("PRAGMA table_info(donor_profiles)")).fetchall()]
             for col_name, col_type in [
                 ("date_of_birth", "DATE"),
@@ -433,7 +494,7 @@ def migrate_database_schema():
             if part_cols:
                 ddl_row = conn.execute(text("SELECT sql FROM sqlite_master WHERE type='table' AND name='donation_participations'")).fetchone()
                 ddl = ddl_row[0] if ddl_row else ""
-                if "REQUESTER_CONFIRMED" not in ddl:
+                if "REQUESTER_CONFIRMED" not in ddl or "EXPIRED" not in ddl:
                     conn.execute(text("PRAGMA foreign_keys=OFF"))
                     conn.execute(text("""
                         CREATE TABLE donation_participations_v2 (
@@ -444,6 +505,7 @@ def migrate_database_schema():
                             status VARCHAR(30) NOT NULL DEFAULT 'PENDING',
                             accepted_at DATETIME,
                             declined_at DATETIME,
+                            expired_at DATETIME,
                             donation_reported_at DATETIME,
                             donation_date DATE,
                             units_donated INTEGER NOT NULL DEFAULT 1,
@@ -469,7 +531,7 @@ def migrate_database_schema():
                             cancelled_at DATETIME,
                             created_at DATETIME NOT NULL,
                             updated_at DATETIME NOT NULL,
-                            CONSTRAINT check_participation_status CHECK (status IN ('PENDING', 'ACCEPTED', 'DECLINED', 'DONATION_REPORTED', 'REQUESTER_CONFIRMED', 'REQUESTER_REJECTED', 'VERIFICATION_PENDING', 'ADMIN_APPROVED', 'ADMIN_REJECTED', 'CLARIFICATION_REQUIRED', 'COMPLETED', 'CANCELLED', 'CERTIFICATE_ISSUED', 'CERTIFICATE_REVOKED')),
+                            CONSTRAINT check_participation_status CHECK (status IN ('PENDING', 'ACCEPTED', 'DECLINED', 'DONATION_REPORTED', 'REQUESTER_CONFIRMED', 'REQUESTER_REJECTED', 'VERIFICATION_PENDING', 'ADMIN_APPROVED', 'ADMIN_REJECTED', 'CLARIFICATION_REQUIRED', 'COMPLETED', 'CANCELLED', 'EXPIRED', 'CERTIFICATE_ISSUED', 'CERTIFICATE_REVOKED')),
                             CONSTRAINT uq_request_donor_participation UNIQUE (request_id, donor_id),
                             FOREIGN KEY(request_id) REFERENCES blood_requests (id) ON DELETE CASCADE,
                             FOREIGN KEY(donor_id) REFERENCES donor_profiles (id) ON DELETE CASCADE,
@@ -478,10 +540,15 @@ def migrate_database_schema():
                     """))
                     common_cols = [c for c in part_cols if c in [
                         "id", "request_id", "donor_id", "donor_user_id", "status",
-                        "accepted_at", "declined_at", "donation_reported_at", "donation_date",
+                        "accepted_at", "declined_at", "expired_at", "donation_reported_at", "donation_date",
                         "units_donated", "hospital_name", "hospital_location", "proof_reference",
                         "donor_notes", "verified_at", "completed_at", "cancelled_at",
-                        "created_at", "updated_at"
+                        "requester_user_id", "requester_confirmation_status",
+                        "requester_confirmed_at", "requester_confirmed_date",
+                        "requester_confirmed_units", "requester_rejection_reason",
+                        "requester_notes", "admin_user_id", "admin_decision",
+                        "admin_decision_at", "admin_notes", "clarification_requested_at",
+                        "clarification_notes", "created_at", "updated_at"
                     ]]
                     cols_str = ", ".join(common_cols)
                     conn.execute(text(f"INSERT INTO donation_participations_v2 ({cols_str}) SELECT {cols_str} FROM donation_participations"))
@@ -503,10 +570,23 @@ def migrate_database_schema():
                         ("admin_notes", "VARCHAR(500)"),
                         ("clarification_requested_at", "DATETIME"),
                         ("clarification_notes", "VARCHAR(500)"),
+                        ("expired_at", "DATETIME"),
                     ]
                     for col_name, col_type in missing:
                         if col_name not in part_cols:
                             conn.execute(text(f"ALTER TABLE donation_participations ADD COLUMN {col_name} {col_type}"))
+            if part_cols:
+                for index_name, column_name in [
+                    ("ix_donation_participations_request_id", "request_id"),
+                    ("ix_donation_participations_donor_id", "donor_id"),
+                    ("ix_donation_participations_donor_user_id", "donor_user_id"),
+                    ("ix_donation_participations_status", "status"),
+                    ("ix_donation_participations_requester_user_id", "requester_user_id"),
+                    ("ix_donation_participations_admin_user_id", "admin_user_id"),
+                ]:
+                    conn.execute(text(
+                        f"CREATE INDEX IF NOT EXISTS {index_name} ON donation_participations ({column_name})"
+                    ))
 
             # Certificates table: status, units_donated, revoked_at, revoked_by_user_id, revocation_reason
             res_cert = conn.execute(text("PRAGMA table_info(certificates)")).fetchall()

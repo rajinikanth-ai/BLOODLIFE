@@ -88,6 +88,7 @@ def get_my_notifications(
                     requester_name=req_name,
                     patient_name=getattr(req, "patient_name", None),
                     blood_group=req.blood_group,
+                    component_types=req.component_types,
                     units_required=req.units_required,
                     units_fulfilled=getattr(req, "units_fulfilled", 0) or 0,
                     hospital_name=req.hospital_name,
@@ -228,3 +229,45 @@ def update_notification_preferences(
         notification_request_updates=current_user.notification_request_updates,
         notification_match_updates=current_user.notification_match_updates,
     )
+
+
+@router.post("/{notification_id}/retry", response_model=NotificationReadResponse)
+def retry_failed_notification(
+    notification_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_verified_user),
+):
+    notification = db.query(Notification).filter(
+        Notification.id == notification_id,
+        Notification.recipient_user_id == current_user.id,
+    ).first()
+    if notification is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Notification not found")
+    if notification.delivery_status != "FAILED":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Only failed notifications can be retried.",
+        )
+    if notification.delivery_channel != "IN_APP":
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="The configured delivery provider is unavailable for retry.",
+        )
+
+    now = datetime.now(timezone.utc)
+    notification.is_read = False
+    notification.read_at = None
+    notification.created_at = now
+    notification.delivery_status = "DELIVERED"
+    notification.delivery_attempts += 1
+    notification.sent_at = now
+    notification.delivered_at = now
+    notification.failed_at = None
+    notification.failure_reason = None
+    try:
+        db.commit()
+        db.refresh(notification)
+    except Exception:
+        db.rollback()
+        raise
+    return {"message": "Failed in-app notification delivered to the inbox.", "notification": notification}

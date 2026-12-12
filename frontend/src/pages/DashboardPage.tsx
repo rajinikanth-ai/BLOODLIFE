@@ -66,6 +66,7 @@ import OnboardingModal from '../components/OnboardingModal'
 import AnalyticsModal from '../components/AnalyticsModal'
 import AccountSettingsModal from '../components/AccountSettingsModal'
 import AdminVerificationQueue from '../components/AdminVerificationQueue'
+import AssistanceChatbot from '../components/AssistanceChatbot'
 import DashboardLayout from '../components/navigation/DashboardLayout'
 
 function DashboardPage() {
@@ -120,7 +121,8 @@ function DashboardPage() {
 
   const [requestForm, setRequestForm] = useState<BloodRequestInput>({
     blood_group: 'O+',
-    component_type: 'RED_BLOOD_CELLS',
+    component_type: 'PRBC',
+    component_types: ['PRBC'],
     request_classification: 'EMERGENCY',
     units_required: 1,
     hospital_name: '',
@@ -437,6 +439,11 @@ function DashboardPage() {
       setRequestSaving(false)
       return
     }
+    if (requestForm.component_types.length === 0) {
+      setRequestMessage('Select at least one blood component.')
+      setRequestSaving(false)
+      return
+    }
 
     try {
       const savedRequest = await createBloodRequest({
@@ -454,7 +461,8 @@ function DashboardPage() {
 
       setRequestForm({
         blood_group: 'O+',
-        component_type: 'RED_BLOOD_CELLS',
+        component_type: 'PRBC',
+        component_types: ['PRBC'],
         request_classification: 'EMERGENCY',
         units_required: 1,
         hospital_name: '',
@@ -468,7 +476,7 @@ function DashboardPage() {
       })
 
       setRequestMessage(
-        `Blood request #${savedRequest.id} broadcast successfully! Compatible nearby donors are being notified.`
+        `Request #${savedRequest.id} created. ${savedRequest.eligible_donor_count ?? 0} eligible donor(s) identified; ${savedRequest.delivered_notification_count ?? 0} in-app notification(s) delivered to donor inboxes.`
       )
     } catch (err: unknown) {
       const detail =
@@ -1421,23 +1429,6 @@ function DashboardPage() {
 
                   <div>
                     <label className="mb-1.5 block text-xs font-semibold text-slate-700">
-                      Blood Component *
-                    </label>
-                    <select
-                      required
-                      value={requestForm.component_type}
-                      onChange={(e) => setRequestForm({ ...requestForm, component_type: e.target.value as BloodRequestInput['component_type'] })}
-                      className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-red-500"
-                    >
-                      <option value="RED_BLOOD_CELLS">Red blood cells (compatibility matching enabled)</option>
-                      <option value="PLASMA">Plasma</option>
-                      <option value="PLATELETS">Platelets</option>
-                      <option value="WHOLE_BLOOD">Whole blood</option>
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="mb-1.5 block text-xs font-semibold text-slate-700">
                       Request Classification *
                     </label>
                     <select
@@ -1571,6 +1562,48 @@ function DashboardPage() {
                     </div>
                   </div>
 
+                  <fieldset className="rounded-xl border border-slate-200 p-4">
+                    <legend className="px-1 text-xs font-semibold text-slate-700">Required blood component(s) *</legend>
+                    <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                      {[
+                        ['WHOLE_BLOOD', 'Whole Blood', 'Blood collected before component separation.'],
+                        ['PRBC', 'Packed Red Blood Cells (PRBC)', 'Red-cell component for doctor-directed use.'],
+                        ['PLATELETS', 'Platelets', 'Platelet component; selection and compatibility need clinical review.'],
+                        ['PLASMA', 'Plasma (FFP)', 'Fresh frozen plasma; compatibility needs clinical review.'],
+                        ['CRYOPRECIPITATE', 'Cryoprecipitate', 'Plasma-derived clotting-factor component.'],
+                      ].map(([value, label, explanation]) => {
+                        const selected = requestForm.component_types.includes(value as BloodRequestInput['component_type'])
+                        return (
+                          <label key={value} className="flex items-start gap-2 rounded-lg bg-slate-50 p-3 text-xs">
+                            <input
+                              type="checkbox"
+                              checked={selected}
+                              onChange={(event) => {
+                                const component = value as BloodRequestInput['component_type']
+                                const components = event.target.checked
+                                  ? [...requestForm.component_types, component]
+                                  : requestForm.component_types.filter((item) => item !== component)
+                                setRequestForm({
+                                  ...requestForm,
+                                  component_types: components,
+                                  component_type: components[0] ?? 'RED_BLOOD_CELLS',
+                                })
+                              }}
+                              className="mt-0.5 accent-red-600"
+                            />
+                            <span><span className="font-semibold text-slate-800">{label}</span><span className="mt-1 block text-slate-500">{explanation}</span></span>
+                          </label>
+                        )
+                      })}
+                    </div>
+                    <p className="mt-3 text-xs leading-5 text-amber-800">
+                      Select multiple components only when requested by the treating team. Whole Blood is blood collected before component separation. The treating doctor or blood bank must confirm the clinically required component and transfusion compatibility.
+                    </p>
+                    {!requestForm.component_types.length && (
+                      <p role="alert" className="mt-2 text-xs font-semibold text-red-700">Select at least one component.</p>
+                    )}
+                  </fieldset>
+
                   <div>
                     <label className="mb-1.5 block text-xs font-semibold text-slate-700">
                       Patient Name (Optional)
@@ -1650,7 +1683,7 @@ function DashboardPage() {
             <div id="request-tracking" className="scroll-mt-24">
               <RequesterTracking
                 requests={requests}
-                onRefreshRequests={() => void loadDashboard()}
+                onRefreshRequests={loadDashboard}
               />
             </div>
           </div>
@@ -1658,7 +1691,11 @@ function DashboardPage() {
 
         {/* SECTION 2: NEARBY DONOR DISCOVERY */}
         <div id="nearby-donors" className="scroll-mt-24">
-          <NearbyDonorMap city={discoveryCity} />
+          <NearbyDonorMap
+            city={discoveryCity}
+            requests={requests}
+            onCoordinationSent={() => void loadDashboard()}
+          />
         </div>
 
         {/* SECTION 3: NEARBY BLOOD BANKS */}
@@ -1668,6 +1705,7 @@ function DashboardPage() {
 
         {/* SECTION 4: WBC HEALTH DASHBOARD */}
         <WBCDashboard />
+        <AssistanceChatbot />
 
         {/* BOTTOM SUMMARY CARDS */}
         <section className="grid gap-5 md:grid-cols-2">

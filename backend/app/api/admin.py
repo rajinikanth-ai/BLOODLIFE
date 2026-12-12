@@ -15,6 +15,7 @@ from app.models.donation_record import DonationRecord
 from app.models.certificate import Certificate
 from app.models.account_audit_log import AccountAuditLog
 from app.models.notification import Notification
+from app.models.donation_verification import DonationVerification
 from app.core.dependencies import get_current_user
 from app.services.account_risk_service import update_user_risk, verification_token_hash
 from app.scripts.backup_db import perform_database_backup
@@ -432,6 +433,189 @@ def initiate_account_recovery(
     }
 
 
+@router.get("/accounts/{user_id}")
+def get_account_details(
+    user_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    require_admin(current_user)
+    user = db.query(User).filter(User.id == user_id).first()
+    if user is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Account not found")
+
+    profile = db.query(DonorProfile).filter(DonorProfile.user_id == user.id).first()
+    requests = db.query(BloodRequest).filter(
+        BloodRequest.requester_id == user.id
+    ).order_by(BloodRequest.created_at.desc()).limit(100).all()
+    participations = db.query(DonationParticipation).filter(
+        (DonationParticipation.donor_user_id == user.id)
+        | (DonationParticipation.requester_user_id == user.id)
+    ).order_by(DonationParticipation.created_at.desc()).limit(100).all()
+    request_ids = {item.id for item in requests}
+    request_ids.update(item.request_id for item in participations)
+    if request_ids:
+        related_requests = db.query(BloodRequest).filter(
+            BloodRequest.id.in_(request_ids)
+        ).order_by(BloodRequest.created_at.desc()).all()
+    else:
+        related_requests = []
+    requests = related_requests
+    donation_records = db.query(DonationRecord).filter(
+        DonationRecord.donor_user_id == user.id
+    ).order_by(DonationRecord.created_at.desc()).limit(100).all()
+    certificates = db.query(Certificate).filter(
+        Certificate.donor_user_id == user.id
+    ).order_by(Certificate.created_at.desc()).limit(100).all()
+    participation_ids = [item.id for item in participations]
+    verifications = (
+        db.query(DonationVerification)
+        .filter(DonationVerification.participation_id.in_(participation_ids))
+        .order_by(DonationVerification.created_at.desc())
+        .all()
+        if participation_ids else []
+    )
+    request_ids = [item.id for item in requests]
+    notification_query = db.query(Notification).filter(
+        (Notification.recipient_user_id == user.id)
+        | (Notification.request_id.in_(request_ids) if request_ids else False)
+    )
+    notifications = notification_query.order_by(Notification.created_at.desc()).limit(200).all()
+    account_audit = db.query(AccountAuditLog).filter(
+        AccountAuditLog.target_user_id == user.id
+    ).order_by(AccountAuditLog.created_at.desc()).limit(100).all()
+
+    def request_data(item: BloodRequest) -> dict:
+        return {
+            "id": item.id,
+            "requester_id": item.requester_id,
+            "blood_group": item.blood_group,
+            "component_type": item.component_type,
+            "component_types": item.component_types,
+            "current_search_radius_km": item.current_search_radius_km,
+            "units_required": item.units_required,
+            "units_fulfilled": item.units_fulfilled,
+            "hospital_name": item.hospital_name,
+            "city": item.city,
+            "urgency": item.urgency,
+            "status": item.status,
+            "created_at": item.created_at,
+            "expires_at": item.expires_at,
+        }
+
+    return {
+        "account": {
+            "id": user.id,
+            "full_name": user.full_name,
+            "email": user.email,
+            "phone": user.phone,
+            "date_of_birth": user.date_of_birth,
+            "gender": user.gender,
+            "state": user.state,
+            "district": user.district,
+            "city": user.city,
+            "pin_code": user.pin_code,
+            "role": user.role,
+            "is_active": user.is_active,
+            "is_verified": user.is_verified,
+            "account_approval_status": user.account_approval_status,
+            "review_status": user.review_status,
+            "profile_completion_status": user.profile_completion_status,
+            "email_verification_status": user.email_verification_status,
+            "email_verified_at": user.email_verified_at,
+            "email_review_method": user.email_review_method,
+            "email_reviewed_at": user.email_reviewed_at,
+            "email_reviewed_by": user.email_reviewed_by,
+            "email_review_note": user.email_review_note,
+            "registration_reference": user.registration_reference,
+            "created_at": user.created_at,
+            "account_reviewed_at": user.account_reviewed_at,
+        },
+        "donor_profile": ({
+            "id": profile.id,
+            "blood_group": profile.blood_group,
+            "phone": profile.phone,
+            "address": profile.address,
+            "date_of_birth": profile.date_of_birth,
+            "gender": profile.gender,
+            "state": profile.state,
+            "district": profile.district,
+            "pin_code": profile.pin_code,
+            "city": profile.city,
+            "locality": profile.locality,
+            "latitude": profile.latitude,
+            "longitude": profile.longitude,
+            "is_available": profile.is_available,
+            "availability_status": profile.availability_status,
+            "emergency_available": profile.emergency_available,
+            "discovery_consent": profile.discovery_consent,
+            "preferred_contact_method": profile.preferred_contact_method,
+            "last_donation_date": profile.last_donation_date,
+            "created_at": profile.created_at,
+            "updated_at": profile.updated_at,
+        } if profile else None),
+        "blood_requests": [request_data(item) for item in requests],
+        "responses": [{
+            "id": item.id,
+            "request_id": item.request_id,
+            "donor_user_id": item.donor_user_id,
+            "status": item.status,
+            "accepted_at": item.accepted_at,
+            "declined_at": item.declined_at,
+            "created_at": item.created_at,
+            "updated_at": item.updated_at,
+        } for item in participations],
+        "donation_history": [{
+            "id": item.id,
+            "request_id": item.request_id,
+            "blood_group": item.blood_group,
+            "units_donated": item.units_donated,
+            "donation_date": item.donation_date,
+            "hospital_name": item.hospital_name,
+            "hospital_location": item.hospital_location,
+            "verification_status": item.verification_status,
+            "verification_timestamp": item.verification_timestamp,
+        } for item in donation_records],
+        "certificates": [{
+            "id": item.id,
+            "certificate_number": item.certificate_number,
+            "donation_date": item.donation_date,
+            "hospital_name": item.hospital_name,
+            "blood_group": item.blood_group,
+            "units_donated": item.units_donated,
+            "status": item.status,
+            "verification_status": item.verification_status,
+            "issued_at": item.issued_at,
+            "revoked_at": item.revoked_at,
+            "revocation_reason": item.revocation_reason,
+        } for item in certificates],
+        "notifications": [{
+            "id": item.id,
+            "request_id": item.request_id,
+            "notification_type": item.notification_type,
+            "title": item.title,
+            "delivery_channel": item.delivery_channel,
+            "delivery_status": item.delivery_status,
+            "delivery_attempts": item.delivery_attempts,
+            "sent_at": item.sent_at,
+            "delivered_at": item.delivered_at,
+            "failed_at": item.failed_at,
+            "failure_reason": item.failure_reason,
+            "created_at": item.created_at,
+        } for item in notifications],
+        "verification_records": [{
+            "id": item.id,
+            "participation_id": item.participation_id,
+            "verifier_user_id": item.verifier_user_id,
+            "outcome": item.outcome,
+            "units_verified": item.units_verified,
+            "verification_notes": item.verification_notes,
+            "created_at": item.created_at,
+        } for item in verifications],
+        "account_audit": account_audit,
+    }
+
+
 @router.get("/accounts/{user_id}/audit")
 def get_account_audit_history(
     user_id: int,
@@ -678,11 +862,23 @@ def list_requests_for_admin(
             DonationParticipation.request_id == req.id,
             DonationParticipation.status == "PENDING"
         ).count()
+        delivered_notification_count = db.query(Notification).filter(
+            Notification.request_id == req.id,
+            Notification.notification_type == "blood_request_match",
+            Notification.delivery_status == "DELIVERED",
+        ).count()
+        failed_notification_count = db.query(Notification).filter(
+            Notification.request_id == req.id,
+            Notification.notification_type == "blood_request_match",
+            Notification.delivery_status == "FAILED",
+        ).count()
         items.append({
             "id": req.id,
             "requester_id": req.requester_id,
             "requester_name": requester.full_name if requester else f"Requester #{req.requester_id}",
             "blood_group": req.blood_group,
+            "component_types": req.component_types,
+            "current_search_radius_km": req.current_search_radius_km,
             "units_required": req.units_required,
             "units_fulfilled": getattr(req, "units_fulfilled", 0) or 0,
             "hospital_name": req.hospital_name,
@@ -692,6 +888,8 @@ def list_requests_for_admin(
             "status": req.status,
             "accepted_count": accepted_count,
             "pending_count": pending_count,
+            "delivered_notification_count": delivered_notification_count,
+            "failed_notification_count": failed_notification_count,
             "created_at": req.created_at,
         })
     return items

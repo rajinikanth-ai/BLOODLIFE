@@ -78,7 +78,8 @@ def test_donor_accept_reject_and_contact_exchange_security():
                 "locality": "Indiranagar",
                 "latitude": 12.9784,
                 "longitude": 77.6408,
-                "discovery_consent": True
+                "discovery_consent": True,
+                "emergency_available": True,
             })
             assert prof.status_code == 201, f"Profile creation failed: {prof.text}"
 

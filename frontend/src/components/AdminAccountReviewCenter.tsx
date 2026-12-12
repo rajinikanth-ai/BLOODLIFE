@@ -4,6 +4,7 @@ import { AlertTriangle, CheckCircle2, Clock, RefreshCw, ShieldAlert } from 'luci
 import { getAdminReports, resolveAdminReport, type AbuseReport } from '../services/reports'
 import {
   getAccountAuditHistory,
+  getAdminAccountDetails,
   getAccountReviewQueue,
   getAccountReviewSummary,
   requestAccountInformation,
@@ -13,6 +14,7 @@ import {
   type AccountReviewAction,
   type AccountReviewItem,
   type AccountReviewSummary,
+  type AdminAccountDetails,
 } from '../services/adminAccounts'
 
 const actionLabels: Record<AccountReviewAction, string> = {
@@ -33,6 +35,8 @@ export default function AdminAccountReviewCenter() {
   const [reports, setReports] = useState<AbuseReport[]>([])
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
+  const [selectedDetails, setSelectedDetails] = useState<AdminAccountDetails | null>(null)
+  const [detailsBusy, setDetailsBusy] = useState(false)
 
   const refresh = useCallback(async () => {
     setBusy(true)
@@ -169,6 +173,38 @@ export default function AdminAccountReviewCenter() {
     }
   }
 
+  const openAccountDetails = async (userId: number) => {
+    setDetailsBusy(true)
+    setSelectedDetails(null)
+    setMessage('')
+    try {
+      setSelectedDetails(await getAdminAccountDetails(userId))
+    } catch (error) {
+      console.error('Unable to load full admin account details:', error)
+      setMessage('Unable to load complete account details. Please retry.')
+    } finally {
+      setDetailsBusy(false)
+    }
+  }
+
+  const detailSections: Array<[string, Array<Record<string, unknown>>]> = selectedDetails
+    ? [
+        ['Blood requests', selectedDetails.blood_requests],
+        ['Donor responses', selectedDetails.responses],
+        ['Donation history', selectedDetails.donation_history],
+        ['Certificates', selectedDetails.certificates],
+        ['Notification delivery', selectedDetails.notifications],
+        ['Donation verification records', selectedDetails.verification_records],
+        ['Account audit log', selectedDetails.account_audit],
+      ]
+    : []
+  const formatDetailValue = (value: unknown) =>
+    value === null || value === undefined || value === ''
+      ? '—'
+      : typeof value === 'object'
+        ? JSON.stringify(value)
+        : String(value)
+
   const metrics = summary
     ? [
         ['Verified email accounts', summary.verified_accounts],
@@ -288,7 +324,13 @@ export default function AdminAccountReviewCenter() {
               <Fragment key={account.id}>
               <tr className="align-top">
                 <td className="px-3 py-3">
-                  <p className="font-bold text-slate-800">{account.full_name}</p>
+                  <button
+                    type="button"
+                    onClick={() => void openAccountDetails(account.id)}
+                    className="text-left font-bold text-slate-800 underline decoration-dotted underline-offset-2 hover:text-red-700"
+                  >
+                    {account.full_name}
+                  </button>
                   <p className="capitalize text-slate-500">{account.role} · #{account.id}</p>
                   {!account.is_active && <p className="font-bold text-red-600">Inactive / suspended</p>}
                 </td>
@@ -373,6 +415,60 @@ export default function AdminAccountReviewCenter() {
           </tbody>
         </table>
       </div>
+      {(detailsBusy || selectedDetails) && (
+        <section aria-live="polite" className="rounded-xl border border-blue-200 bg-blue-50/40 p-4">
+          <div className="flex items-center justify-between gap-3">
+            <h4 className="font-bold text-slate-900">
+              {detailsBusy ? 'Loading account details…' : `Complete account details · ${String(selectedDetails?.account.full_name ?? '')}`}
+            </h4>
+            {selectedDetails && (
+              <button type="button" onClick={() => setSelectedDetails(null)} className="rounded border px-2 py-1 text-xs text-slate-600">Close</button>
+            )}
+          </div>
+          {selectedDetails && (
+            <div className="mt-4 space-y-4">
+              {[
+                ['Personal profile and account status', selectedDetails.account],
+                ['Donor profile and availability', selectedDetails.donor_profile],
+              ].map(([label, value]) => (
+                <div key={String(label)} className="rounded-lg border border-slate-200 bg-white p-3">
+                  <h5 className="mb-2 text-xs font-bold text-slate-700">{String(label)}</h5>
+                  {value ? (
+                    <dl className="grid gap-x-4 gap-y-2 sm:grid-cols-2 lg:grid-cols-3">
+                      {Object.entries(value as Record<string, unknown>).map(([key, item]) => (
+                        <div key={key} className="min-w-0">
+                          <dt className="text-[10px] font-semibold uppercase text-slate-400">{key.replaceAll('_', ' ')}</dt>
+                          <dd className="break-words text-xs text-slate-700">{formatDetailValue(item)}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                  ) : <p className="text-xs text-slate-500">No donor profile is recorded.</p>}
+                </div>
+              ))}
+              {detailSections.map(([title, rows]) => (
+                <div key={title} className="rounded-lg border border-slate-200 bg-white p-3">
+                  <h5 className="mb-2 text-xs font-bold text-slate-700">{title} ({rows.length})</h5>
+                  {rows.length ? (
+                    <div className="max-h-64 space-y-2 overflow-auto">
+                      {rows.map((row, index) => (
+                        <dl key={`${title}-${String(row.id ?? index)}`} className="grid gap-x-4 gap-y-1 border-t border-slate-100 pt-2 sm:grid-cols-2 lg:grid-cols-3">
+                          {Object.entries(row).map(([key, value]) => (
+                            <div key={key} className="min-w-0">
+                              <dt className="text-[10px] font-semibold uppercase text-slate-400">{key.replaceAll('_', ' ')}</dt>
+                              <dd className="break-words text-xs text-slate-700">{formatDetailValue(value)}</dd>
+                            </div>
+                          ))}
+                        </dl>
+                      ))}
+                    </div>
+                  ) : <p className="text-xs text-slate-500">No records.</p>}
+                </div>
+              ))}
+              <p className="text-[10px] text-slate-500">Authentication secrets and private security credentials are not included in this view.</p>
+            </div>
+          )}
+        </section>
+      )}
     </section>
   )
 }

@@ -21,6 +21,7 @@ import {
   type NotificationDetailed,
   acceptParticipation,
   rejectParticipation,
+  retryFailedNotification,
 } from '../services/lifecycle'
 
 interface NotificationModalProps {
@@ -107,6 +108,7 @@ export default function NotificationModal({
     if (!window.confirm('Are you sure you want to reject this blood request? You will not be able to accept it later.')) {
       return
     }
+
     setActionLoadingId(notif.participation_id)
     setSelectedNotifId(notif.id)
     setFeedback(null)
@@ -126,6 +128,24 @@ export default function NotificationModal({
         type: 'error',
         text: typeof message === 'string' ? message : 'Failed to reject request.',
       })
+    } finally {
+      setActionLoadingId(null)
+    }
+  }
+
+  const handleRetryDelivery = async (notif: NotificationDetailed) => {
+    setActionLoadingId(notif.id)
+    setFeedback(null)
+    try {
+      await retryFailedNotification(notif.id)
+      setFeedback({ type: 'success', text: 'Notification delivered to your in-app inbox.' })
+      onRefresh()
+    } catch (error: unknown) {
+      const message =
+        typeof error === 'object' && error !== null && 'response' in error
+          ? (error as { response?: { data?: { detail?: string } } }).response?.data?.detail
+          : undefined
+      setFeedback({ type: 'error', text: typeof message === 'string' ? message : 'Notification retry failed.' })
     } finally {
       setActionLoadingId(null)
     }
@@ -287,7 +307,7 @@ export default function NotificationModal({
             <div className="mt-4 flex-1 space-y-5">
               <div>
                 <div className="flex flex-wrap items-center gap-2">
-                  {selectedNotif.request_id > 0 && (
+                  {selectedNotif.request_id !== null && selectedNotif.request_id > 0 && (
                     <span className="rounded-md bg-red-50 px-2.5 py-0.5 text-xs font-bold text-red-700">
                       Request #{selectedNotif.request_id}
                     </span>
@@ -304,6 +324,24 @@ export default function NotificationModal({
                 <p className="mt-1 text-xs text-slate-600">
                   {selectedNotif.message}
                 </p>
+                <p className="mt-2 text-[11px] text-slate-500">
+                  Delivery: {selectedNotif.delivery_status} · {selectedNotif.delivery_channel}
+                  {selectedNotif.delivered_at ? ` · ${new Date(selectedNotif.delivered_at).toLocaleString()}` : ''}
+                  {` · ${selectedNotif.delivery_attempts} attempt(s)`}
+                </p>
+                {selectedNotif.delivery_status === 'FAILED' && (
+                  <div className="mt-2">
+                    {selectedNotif.failure_reason && <p className="text-xs text-red-700">{selectedNotif.failure_reason}</p>}
+                    <button
+                      type="button"
+                      disabled={actionLoadingId === selectedNotif.id}
+                      onClick={() => void handleRetryDelivery(selectedNotif)}
+                      className="mt-1 rounded-lg border border-red-200 px-3 py-1.5 text-xs font-semibold text-red-700 disabled:opacity-50"
+                    >
+                      Retry delivery
+                    </button>
+                  </div>
+                )}
               </div>
 
               {/* Request Details Box */}

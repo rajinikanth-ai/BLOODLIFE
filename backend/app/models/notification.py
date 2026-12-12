@@ -79,3 +79,19 @@ class Notification(Base):
         DateTime(timezone=True),
         nullable=True
     )
+
+    delivery_channel = Column(String(20), nullable=False, default="IN_APP")
+    delivery_status = Column(String(20), nullable=False, default="DELIVERED", index=True)
+    delivery_attempts = Column(Integer, nullable=False, default=1)
+    sent_at = Column(
+        DateTime(timezone=True),
+        nullable=True,
+        default=lambda: datetime.now(timezone.utc),
+    )
+    delivered_at = Column(
+        DateTime(timezone=True),
+        nullable=True,
+        default=lambda: datetime.now(timezone.utc),
+    )
+    failed_at = Column(DateTime(timezone=True), nullable=True)
+    failure_reason = Column(Text, nullable=True)

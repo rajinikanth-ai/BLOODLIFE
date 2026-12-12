@@ -68,6 +68,14 @@ class BloodRequest(Base):
 
     component_type = Column(String(30), nullable=False, default="RED_BLOOD_CELLS")
 
+    component_types_csv = Column(
+        String(200),
+        nullable=False,
+        default="RED_BLOOD_CELLS",
+    )
+
+    current_search_radius_km = Column(Integer, nullable=False, default=25)
+
     request_classification = Column(String(20), nullable=False, default="EMERGENCY")
 
     expires_at = Column(DateTime(timezone=True), nullable=True)
@@ -117,3 +125,12 @@ class BloodRequest(Base):
         onupdate=lambda: datetime.now(timezone.utc),
         nullable=False
     )
+
+    @property
+    def component_types(self) -> list[str]:
+        values = [
+            component.strip()
+            for component in (self.component_types_csv or "").split(",")
+            if component.strip()
+        ]
+        return values or [self.component_type]

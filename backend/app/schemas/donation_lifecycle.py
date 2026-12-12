@@ -15,6 +15,7 @@ ParticipationStatus = Literal[
     "CLARIFICATION_REQUIRED",
     "COMPLETED",
     "CANCELLED",
+    "EXPIRED",
     "CERTIFICATE_ISSUED",
     "CERTIFICATE_REVOKED"
 ]
@@ -25,6 +26,7 @@ class RequestSummary(BaseModel):
     requester_name: str
     patient_name: Optional[str] = None
     blood_group: str
+    component_types: list[str] = Field(default_factory=list)
     units_required: int
     units_fulfilled: int
     hospital_name: str
@@ -49,6 +51,7 @@ class DonationParticipationResponse(BaseModel):
     status: ParticipationStatus
     accepted_at: Optional[datetime] = None
     declined_at: Optional[datetime] = None
+    expired_at: Optional[datetime] = None
     donation_reported_at: Optional[datetime] = None
     donation_date: Optional[date] = None
     units_donated: int = 1
@@ -293,6 +296,13 @@ class NotificationDetailedResponse(BaseModel):
     is_read: bool
     created_at: datetime
     read_at: Optional[datetime] = None
+    delivery_channel: str = "IN_APP"
+    delivery_status: str = "DELIVERED"
+    delivery_attempts: int = 1
+    sent_at: Optional[datetime] = None
+    delivered_at: Optional[datetime] = None
+    failed_at: Optional[datetime] = None
+    failure_reason: Optional[str] = None
     request: Optional[RequestSummary] = None
     participation_id: Optional[int] = None
     participation_status: Optional[str] = None

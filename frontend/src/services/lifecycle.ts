@@ -13,6 +13,7 @@ export type ParticipationStatus =
   | 'CLARIFICATION_REQUIRED'
   | 'COMPLETED'
   | 'CANCELLED'
+  | 'EXPIRED'
   | 'CERTIFICATE_ISSUED'
   | 'CERTIFICATE_REVOKED'
 
@@ -21,6 +22,7 @@ export interface RequestSummary {
   requester_name: string
   patient_name?: string | null
   blood_group: string
+  component_types?: string[]
   units_required: number
   units_fulfilled: number
   hospital_name: string
@@ -43,6 +45,7 @@ export interface DonationParticipation {
   status: ParticipationStatus
   accepted_at?: string | null
   declined_at?: string | null
+  expired_at?: string | null
   donation_reported_at?: string | null
   donation_date?: string | null
   units_donated: number
@@ -128,6 +131,8 @@ export interface AdminRequestItem {
   requester_id: number
   requester_name: string
   blood_group: string
+  component_types: string[]
+  current_search_radius_km: number
   units_required: number
   units_fulfilled: number
   hospital_name: string
@@ -137,6 +142,8 @@ export interface AdminRequestItem {
   status: string
   accepted_count: number
   pending_count: number
+  delivered_notification_count: number
+  failed_notification_count: number
   created_at: string
 }
 
@@ -269,13 +276,20 @@ export interface DeferralStatus {
 export interface NotificationDetailed {
   id: number
   recipient_user_id: number
-  request_id: number
+  request_id: number | null
   notification_type: string
   title: string
   message: string
   is_read: boolean
   created_at: string
   read_at?: string | null
+  delivery_channel: string
+  delivery_status: string
+  delivery_attempts: number
+  sent_at?: string | null
+  delivered_at?: string | null
+  failed_at?: string | null
+  failure_reason?: string | null
   request?: RequestSummary | null
   participation_id?: number | null
   participation_status?: ParticipationStatus | null
@@ -290,6 +304,10 @@ export interface NotificationDetailed {
 export const getMyParticipations = async (): Promise<DonationParticipation[]> => {
   const response = await api.get<DonationParticipation[]>('/api/lifecycle/participations/my')
   return response.data
+}
+
+export const retryFailedNotification = async (notificationId: number): Promise<void> => {
+  await api.post(`/api/notifications/${notificationId}/retry`)
 }
 
 export const getAcceptedParticipations = async (): Promise<DonationParticipation[]> => {

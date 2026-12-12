@@ -18,7 +18,7 @@ from app.models.certificate import Certificate
 from app.models.deferral_policy import DeferralPolicy
 from app.models.donation_audit_log import DonationAuditLog
 from app.services.matching_service import find_compatible_donors
-from app.services.compatibility_service import is_red_blood_cell_compatible
+from app.services.compatibility_service import compatible_donor_groups_for_component
 from app.services.certificate_service import (
     generate_unique_certificate_number,
     generate_verification_code,
@@ -118,6 +118,11 @@ def upsert_notification(
             title=title,
             message=message,
             is_read=True,
+            delivery_status="SKIPPED",
+            delivery_attempts=0,
+            sent_at=None,
+            delivered_at=None,
+            failure_reason="Recipient notification preference is disabled.",
         )
     now_utc = datetime.now(timezone.utc)
     for obj in db.new:
@@ -132,6 +137,13 @@ def upsert_notification(
             obj.is_read = False
             obj.read_at = None
             obj.created_at = now_utc
+            obj.delivery_channel = "IN_APP"
+            obj.delivery_status = "DELIVERED"
+            obj.delivery_attempts += 1
+            obj.sent_at = now_utc
+            obj.delivered_at = now_utc
+            obj.failed_at = None
+            obj.failure_reason = None
             return obj
 
     existing = db.query(Notification).filter(
@@ -146,6 +158,13 @@ def upsert_notification(
         existing.is_read = False
         existing.read_at = None
         existing.created_at = now_utc
+        existing.delivery_channel = "IN_APP"
+        existing.delivery_status = "DELIVERED"
+        existing.delivery_attempts += 1
+        existing.sent_at = now_utc
+        existing.delivered_at = now_utc
+        existing.failed_at = None
+        existing.failure_reason = None
         return existing
 
     notif = Notification(
@@ -154,7 +173,12 @@ def upsert_notification(
         notification_type=notification_type,
         title=title,
         message=message,
-        is_read=False
+        is_read=False,
+        delivery_channel="IN_APP",
+        delivery_status="DELIVERED",
+        delivery_attempts=1,
+        sent_at=now_utc,
+        delivered_at=now_utc,
     )
     db.add(notif)
     return notif
@@ -229,7 +253,8 @@ def create_participations_for_request(
     )
 
     created_count = 0
-    policy = get_or_create_deferral_policy(db)
+    policy = db.query(DeferralPolicy).order_by(DeferralPolicy.id.desc()).first()
+    deferral_days = policy.deferral_days if policy else 90
     today = date.today()
 
     for match in matches:
@@ -240,7 +265,7 @@ def create_participations_for_request(
 
         # Check post-donation deferral period
         if donor.last_donation_date:
-            next_eligible = donor.last_donation_date + timedelta(days=policy.deferral_days)
+            next_eligible = donor.last_donation_date + timedelta(days=deferral_days)
             if next_eligible > today:
                 # Donor is in deferral window
                 continue
@@ -296,7 +321,12 @@ def create_participations_for_request(
                         f"Required: {blood_request.units_required} unit(s). Urgency: {blood_request.urgency.upper()}. "
                         "Please review the request details and choose to Accept or Decline."
                     ),
-                    is_read=False
+                    is_read=False,
+                    delivery_channel="IN_APP",
+                    delivery_status="DELIVERED",
+                    delivery_attempts=1,
+                    sent_at=datetime.now(timezone.utc),
+                    delivered_at=datetime.now(timezone.utc),
                 )
                 db.add(notif)
 
@@ -365,9 +395,18 @@ def donor_accept_request(
     if expires_at is not None and expires_at.tzinfo is None:
         expires_at = expires_at.replace(tzinfo=timezone.utc)
     if expires_at is not None and expires_at <= datetime.now(timezone.utc):
+        now = datetime.now(timezone.utc)
         blood_req.status = "cancelled"
         blood_req.cancellation_reason = "Request expired automatically"
-        blood_req.updated_at = datetime.now(timezone.utc)
+        blood_req.updated_at = now
+        db.query(DonationParticipation).filter(
+            DonationParticipation.request_id == blood_req.id,
+            DonationParticipation.status == "PENDING",
+        ).update({
+            DonationParticipation.status: "EXPIRED",
+            DonationParticipation.expired_at: now,
+            DonationParticipation.updated_at: now,
+        })
         db.commit()
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This blood request has expired")
 
@@ -387,11 +426,26 @@ def donor_accept_request(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="This donor profile is not currently available for matching.",
             )
-        if not is_red_blood_cell_compatible(donor_profile.blood_group, blood_req.blood_group):
+        requested_components = blood_req.component_types or [blood_req.component_type]
+        compatible = any(
+            donor_profile.blood_group in compatible_donor_groups_for_component(
+                blood_req.blood_group,
+                component_type,
+            )
+            for component_type in requested_components
+        )
+        if not compatible:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail="This donor blood group is not red blood cell compatible with the request.",
+                detail="This donor blood group is not eligible for the requested component.",
             )
+        if not donor_profile.discovery_consent:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This donor has disabled discovery.")
+        if blood_req.request_classification == "EMERGENCY" and not donor_profile.emergency_available:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This donor is not available for emergency requests.")
+        donor_user = db.query(User).filter(User.id == donor_profile.user_id).first()
+        if not donor_profile.city or not (donor_profile.phone or (donor_user and donor_user.phone)):
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="The donor profile is incomplete for secure coordination.")
         eligibility = calculate_donor_eligibility(db, donor_profile)
         if not eligibility["is_currently_eligible"]:
             raise HTTPException(

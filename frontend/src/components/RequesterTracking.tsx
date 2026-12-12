@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import {
   Droplets,
   CheckCircle2,
@@ -15,7 +15,11 @@ import {
   Lock,
   Ban,
 } from 'lucide-react'
-import { updateBloodRequestStatus, type BloodRequest } from '../services/dashboard'
+import {
+  escalateRequestSearchRadius,
+  updateBloodRequestStatus,
+  type BloodRequest,
+} from '../services/dashboard'
 import { createAbuseReport } from '../services/reports'
 import {
   getRequestParticipations,
@@ -54,7 +58,7 @@ export default function RequesterTracking({
     }
   }, [requests, selectedRequestId])
 
-  const loadParticipations = async (reqId: number) => {
+  const loadParticipations = useCallback(async (reqId: number) => {
     setLoading(true)
     setFeedback('')
     try {
@@ -66,13 +70,24 @@ export default function RequesterTracking({
     } finally {
       setLoading(false)
     }
-  }
+  }, [])
 
   useEffect(() => {
     if (selectedRequestId !== null) {
       void loadParticipations(selectedRequestId)
     }
-  }, [selectedRequestId])
+  }, [selectedRequestId, loadParticipations])
+
+  useEffect(() => {
+    if (selectedRequestId === null) return
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void loadParticipations(selectedRequestId)
+        onRefreshRequests()
+      }
+    }, 30_000)
+    return () => window.clearInterval(intervalId)
+  }, [selectedRequestId, loadParticipations, onRefreshRequests])
 
   const handleConfirmSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -114,6 +129,28 @@ export default function RequesterTracking({
           ? (err as { response?: { data?: { detail?: string } } }).response?.data?.detail
           : undefined
       setFeedback(typeof message === 'string' ? message : 'Confirmation submission failed.')
+    } finally {
+      setActionLoading(false)
+    }
+  }
+
+  const handleRadiusEscalation = async (request: BloodRequest) => {
+    const nextRadius = (request.current_search_radius_km ?? 25) < 50 ? 50 : 100
+    setActionLoading(true)
+    setFeedback('')
+    try {
+      const result = await escalateRequestSearchRadius(request.id, nextRadius)
+      setFeedback(
+        `Search expanded to ${result.current_search_radius_km} km. ${result.eligible_donor_count} eligible donor(s) identified; ${result.delivered_notification_count} in-app notification(s) delivered.`,
+      )
+      onRefreshRequests()
+      void loadParticipations(request.id)
+    } catch (error: unknown) {
+      const message =
+        typeof error === 'object' && error !== null && 'response' in error
+          ? (error as { response?: { data?: { detail?: string } } }).response?.data?.detail
+          : undefined
+      setFeedback(typeof message === 'string' ? message : 'Unable to expand the donor search radius.')
     } finally {
       setActionLoading(false)
     }
@@ -194,7 +231,7 @@ export default function RequesterTracking({
             </h2>
           </div>
           <p className="mt-1 text-sm text-slate-500">
-            Monitor donor responses, review reported donations, and track required vs. fulfilled units.
+            Monitor donor responses, review reported donations, and track required vs. fulfilled units. Updates automatically every 30 seconds while this page is visible.
           </p>
         </div>
 
@@ -276,14 +313,17 @@ export default function RequesterTracking({
                     >
                       Status: {activeRequest.status}
                     </span>
+                    <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-600">
+                      Search radius: {activeRequest.current_search_radius_km ?? 25} km
+                    </span>
                     {activeRequest.status === 'open' && participations.length === 0 && (
                       <p className="w-full rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
-                        No compatible red-blood-cell donor match is currently available. BloodLife does not guarantee fulfillment. Contact the hospital/blood bank directly and refresh later.
+                        No eligible donor response is currently available. BloodLife does not guarantee fulfillment. Contact the hospital/blood bank directly and refresh later.
                       </p>
                     )}
-                    {activeRequest.component_type && activeRequest.component_type !== 'RED_BLOOD_CELLS' && (
+                    {(activeRequest.component_types?.length ?? 0) > 0 && (
                       <p className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700">
-                        Plasma, platelet, and whole-blood matching are not yet supported by the current RBC compatibility engine. Coordinate directly with the hospital/blood bank.
+                        Requested component(s): {(activeRequest.component_types ?? []).join(', ')}. Donor discovery is a preliminary screen only. The treating doctor or blood bank must confirm the required component and transfusion compatibility.
                       </p>
                     )}
                     {(activeRequest.status === 'open' || activeRequest.status === 'matched') && (
@@ -297,6 +337,16 @@ export default function RequesterTracking({
                         <AlertTriangle size={12} />
                         Report Request
                       </button>
+                      {(activeRequest.current_search_radius_km ?? 25) < 100 && (
+                        <button
+                          type="button"
+                          disabled={actionLoading}
+                          onClick={() => void handleRadiusEscalation(activeRequest)}
+                          className="inline-flex items-center gap-1 rounded-full border border-blue-200 bg-white px-3 py-1 text-xs font-semibold text-blue-700 hover:bg-blue-50 disabled:opacity-50"
+                        >
+                          Expand to {(activeRequest.current_search_radius_km ?? 25) < 50 ? 50 : 100} km
+                        </button>
+                      )}
                       <button
                         type="button"
                         disabled={actionLoading}

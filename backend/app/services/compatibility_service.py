@@ -35,3 +35,34 @@ def compatible_red_blood_cell_donor_groups(recipient_blood_group: str) -> frozen
     if not is_valid_blood_group(recipient_blood_group):
         raise ValueError("Invalid blood group")
     return RED_BLOOD_CELL_DONOR_COMPATIBILITY[recipient_blood_group]
+
+
+def compatible_donor_groups_for_component(
+    recipient_blood_group: str,
+    component_type: str,
+) -> frozenset[str]:
+    """Return conservative ABO/Rh groups for donor discovery, not transfusion approval."""
+    if not is_valid_blood_group(recipient_blood_group):
+        raise ValueError("Invalid blood group")
+
+    normalized_component = component_type.upper()
+    if normalized_component in ("RED_BLOOD_CELLS", "PRBC"):
+        return compatible_red_blood_cell_donor_groups(recipient_blood_group)
+
+    if normalized_component == "PLASMA":
+        abo = recipient_blood_group.rstrip("+-")
+        plasma_donors = {
+            "O": {"O", "A", "B", "AB"},
+            "A": {"A", "AB"},
+            "B": {"B", "AB"},
+            "AB": {"AB"},
+        }[abo]
+        return frozenset(
+            group for group in VALID_BLOOD_GROUPS
+            if group.rstrip("+-") in plasma_donors
+        )
+
+    if normalized_component in ("PLATELETS", "WHOLE_BLOOD", "CRYOPRECIPITATE"):
+        return frozenset({recipient_blood_group})
+
+    raise ValueError("Unsupported blood component")

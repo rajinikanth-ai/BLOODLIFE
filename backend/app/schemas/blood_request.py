@@ -20,6 +20,15 @@ RequestStatus = Literal[
     "open", "matched", "fulfilled", "cancelled"
 ]
 
+BloodComponent = Literal[
+    "RED_BLOOD_CELLS",
+    "PRBC",
+    "PLATELETS",
+    "PLASMA",
+    "WHOLE_BLOOD",
+    "CRYOPRECIPITATE",
+]
+
 
 # --------------------------------------------------
 # CREATE BLOOD REQUEST
@@ -28,7 +37,8 @@ RequestStatus = Literal[
 class BloodRequestCreate(BaseModel):
     blood_group: BloodGroup
 
-    component_type: Literal["RED_BLOOD_CELLS", "PLASMA", "PLATELETS", "WHOLE_BLOOD"] = "RED_BLOOD_CELLS"
+    component_type: BloodComponent = "RED_BLOOD_CELLS"
+    component_types: list[BloodComponent] | None = Field(default=None, min_length=1, max_length=6)
 
     request_classification: Literal["EMERGENCY", "SCHEDULED"] = "EMERGENCY"
 
@@ -86,6 +96,14 @@ class BloodRequestCreate(BaseModel):
 
     @model_validator(mode="after")
     def validate_request_schedule(self):
+        if self.component_types is None:
+            self.component_types = [self.component_type]
+        if not self.component_types:
+            raise ValueError("Select at least one blood component.")
+        if len(set(self.component_types)) != len(self.component_types):
+            raise ValueError("Blood components must not be duplicated.")
+        if "RED_BLOOD_CELLS" in self.component_types and "PRBC" in self.component_types:
+            raise ValueError("Select either Red Blood Cells or PRBC, not both.")
         if self.request_classification == "SCHEDULED" and self.required_date is None:
             raise ValueError("A required date is required for scheduled blood requests.")
         if self.required_date is not None and self.required_date < date.today():
@@ -119,6 +137,10 @@ class BloodRequestResponse(BaseModel):
     requester_id: int
     blood_group: BloodGroup
     component_type: str = "RED_BLOOD_CELLS"
+    component_types: list[BloodComponent] = Field(default_factory=list)
+    eligible_donor_count: int = 0
+    delivered_notification_count: int = 0
+    current_search_radius_km: int = 25
     request_classification: str = "EMERGENCY"
     expires_at: datetime | None = None
     units_required: int
@@ -150,4 +172,5 @@ class DonorMatchResponse(BaseModel):
     blood_group: BloodGroup
     city: str
     locality: str | None
-    distance_km: float
+    distance_km: float | None
+    eligibility_explanations: list[str] = Field(default_factory=list)

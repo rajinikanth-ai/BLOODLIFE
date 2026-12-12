@@ -15,6 +15,8 @@ from app.models.blood_request import BloodRequest
 from app.models.user import User
 from app.models.donor_match import DonorMatch
 from app.models.donation_participation import DonationParticipation
+from app.models.donor_profile import DonorProfile
+from app.models.notification import Notification
 
 from app.schemas.blood_request import (
     BloodRequestCreate,
@@ -31,7 +33,8 @@ from app.services.matching_service import (
 )
 
 from app.services.notification_service import (
-    create_requester_match_notification
+    create_requester_match_notification,
+    create_blood_match_notification,
 )
 from app.services.lifecycle_service import (
     create_participations_for_request
@@ -64,8 +67,8 @@ def expire_request_if_needed(db: Session, blood_request: BloodRequest) -> bool:
             DonationParticipation.request_id == blood_request.id,
             DonationParticipation.status == "PENDING",
         ).update({
-            DonationParticipation.status: "CANCELLED",
-            DonationParticipation.cancelled_at: datetime.now(timezone.utc),
+            DonationParticipation.status: "EXPIRED",
+            DonationParticipation.expired_at: datetime.now(timezone.utc),
         })
         return True
     return False
@@ -114,11 +117,42 @@ def process_request_matches(
                     )
                 )
 
-    # Notify requester when compatible profiles are found.
+    matched_donor_ids = {match["donor_id"] for match in matches}
+    matched_users = {
+        row[0] for row in db.query(DonorProfile.user_id)
+        .filter(DonorProfile.id.in_(matched_donor_ids))
+        .all()
+    } if matched_donor_ids else set()
+    notified_users = {
+        row[0] for row in db.query(Notification.recipient_user_id)
+        .filter(
+            Notification.request_id == blood_request.id,
+            Notification.notification_type == "blood_request_match",
+            Notification.delivery_status == "DELIVERED",
+        )
+        .all()
+    }
+    notified_users.update(
+        obj.recipient_user_id
+        for obj in db.new
+        if isinstance(obj, Notification)
+        and obj.request_id == blood_request.id
+        and obj.notification_type == "blood_request_match"
+        and obj.delivery_status == "DELIVERED"
+    )
+
+    # Report actual committed-inbox candidates, not merely eligible matches.
     create_requester_match_notification(
         db=db,
         blood_request=blood_request,
-        match_count=len(matches)
+        match_count=len(matches),
+        notified_count=len(matched_users.intersection(notified_users)),
+    )
+    blood_request.eligible_donor_count = len(matches)
+    blood_request.delivered_notification_count = len(matched_users.intersection(notified_users))
+    blood_request.current_search_radius_km = max(
+        getattr(blood_request, "current_search_radius_km", 25) or 25,
+        radius_km,
     )
 
     return matches
@@ -154,13 +188,14 @@ def create_blood_request(
             detail="Latitude and longitude must both be provided or both be omitted"
         )
 
+    selected_components = request_data.component_types or [request_data.component_type]
     duplicate = (
         db.query(BloodRequest)
         .filter(
             BloodRequest.requester_id == current_user.id,
             BloodRequest.status.in_(["open", "matched"]),
             BloodRequest.blood_group == request_data.blood_group,
-            BloodRequest.component_type == request_data.component_type,
+            BloodRequest.component_types_csv == ",".join(selected_components),
             BloodRequest.hospital_name.ilike(request_data.hospital_name.strip()),
             BloodRequest.city.ilike(request_data.city.strip()),
         )
@@ -172,7 +207,9 @@ def create_blood_request(
             detail=f"A similar active blood request already exists (request #{duplicate.id}).",
         )
 
-    req_payload = request_data.model_dump()
+    req_payload = request_data.model_dump(exclude={"component_types"})
+    req_payload["component_types_csv"] = ",".join(selected_components)
+    req_payload["component_type"] = selected_components[0]
     if req_payload.get("latitude") is None and req_payload.get("longitude") is None:
         coords = geocode_location(req_payload.get("city"), req_payload.get("locality"))
         if coords:
@@ -191,9 +228,8 @@ def create_blood_request(
         db.flush()
         db.refresh(new_request)
 
-        # Record donor matches, participations, and notifications consistently
-        if new_request.component_type == "RED_BLOOD_CELLS":
-            process_request_matches(db=db, blood_request=new_request, radius_km=25)
+        # Record donor matches, participations, and notifications consistently.
+        process_request_matches(db=db, blood_request=new_request, radius_km=25)
 
         db.commit()
         db.refresh(new_request)
@@ -210,6 +246,98 @@ def create_blood_request(
         raise
 
     return new_request
+
+
+@router.post("/{request_id}/donors/{donor_profile_id}")
+def request_specific_donor(
+    request_id: int,
+    donor_profile_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_verified_user),
+):
+    if current_user.role != "requester":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only requester accounts can contact a donor through a request",
+        )
+
+    blood_request = db.query(BloodRequest).filter(
+        BloodRequest.id == request_id,
+        BloodRequest.requester_id == current_user.id,
+    ).first()
+    if blood_request is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Blood request not found")
+    if expire_request_if_needed(db, blood_request):
+        db.commit()
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This blood request has expired")
+    if blood_request.status not in ("open", "matched"):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This request is not active")
+
+    try:
+        eligible = find_compatible_donors(
+            db,
+            blood_request,
+            radius_km=max(blood_request.current_search_radius_km or 25, 25),
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(error))
+
+    match = next((item for item in eligible if item["donor_id"] == donor_profile_id), None)
+    if match is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="This donor is not eligible for the request's current search radius and preferences.",
+        )
+
+    donor = db.query(DonorProfile).filter(DonorProfile.id == donor_profile_id).first()
+    if donor is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Donor profile not found")
+
+    existing = db.query(DonationParticipation).filter(
+        DonationParticipation.request_id == blood_request.id,
+        DonationParticipation.donor_id == donor.id,
+    ).first()
+    if existing is not None:
+        notification = db.query(Notification).filter(
+            Notification.request_id == blood_request.id,
+            Notification.recipient_user_id == donor.user_id,
+            Notification.notification_type == "blood_request_match",
+        ).first()
+        return {
+            "request_id": blood_request.id,
+            "participation_id": existing.id,
+            "status": existing.status,
+            "delivery_status": (
+                notification.delivery_status if notification else "SKIPPED_BY_DONOR_PREFERENCE"
+            ),
+            "already_exists": True,
+            "eligibility_explanations": match["eligibility_explanations"],
+        }
+
+    participation = DonationParticipation(
+        request_id=blood_request.id,
+        donor_id=donor.id,
+        donor_user_id=donor.user_id,
+        status="PENDING",
+    )
+    db.add(participation)
+    try:
+        db.flush()
+        delivered = create_blood_match_notification(db, donor.id, blood_request)
+        db.commit()
+        db.refresh(participation)
+    except Exception:
+        db.rollback()
+        raise
+
+    return {
+        "request_id": blood_request.id,
+        "participation_id": participation.id,
+        "status": participation.status,
+        "delivery_status": "DELIVERED" if delivered else "SKIPPED_BY_DONOR_PREFERENCE",
+        "already_exists": False,
+        "eligibility_explanations": match["eligibility_explanations"],
+    }
 
 
 # --------------------------------------------------
@@ -400,6 +528,45 @@ def get_request_matches(
             detail=str(error)
         )
 
+    except Exception:
+        db.rollback()
+        raise
+
+
+@router.post("/{request_id}/escalate")
+def escalate_request_search_radius(
+    request_id: int,
+    radius_km: int = Query(default=50),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_verified_user),
+):
+    blood_request = db.query(BloodRequest).filter(BloodRequest.id == request_id).first()
+    if blood_request is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Blood request not found")
+    if blood_request.requester_id != current_user.id and current_user.role != "admin":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You cannot escalate another user's request")
+    if radius_km not in (50, 100):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Escalation radius must be 50 or 100 km")
+    if radius_km <= (blood_request.current_search_radius_km or 25):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Choose a larger radius than the current search")
+    if expire_request_if_needed(db, blood_request):
+        db.commit()
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This blood request has expired")
+    if blood_request.status not in ("open", "matched"):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Matching is unavailable for closed requests")
+
+    try:
+        matches = process_request_matches(db, blood_request, radius_km=radius_km)
+        db.commit()
+        return {
+            "request_id": blood_request.id,
+            "current_search_radius_km": blood_request.current_search_radius_km,
+            "eligible_donor_count": len(matches),
+            "delivered_notification_count": blood_request.delivered_notification_count,
+        }
+    except ValueError as error:
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(error))
     except Exception:
         db.rollback()
         raise

@@ -342,6 +342,7 @@ export default function AdminVerificationQueue() {
                     <td className="px-4 py-2.5 font-bold text-slate-800">#{r.id}</td>
                     <td className="px-4 py-2.5">
                       <span className="rounded bg-red-50 px-2 py-0.5 font-bold text-red-700">{r.blood_group}</span>
+                      <p className="mt-1 max-w-36 text-[10px] text-slate-500">{r.component_types.join(', ')}</p>
                     </td>
                     <td className="px-4 py-2.5">
                       <span className="font-semibold text-slate-800">{r.hospital_name}</span>
@@ -350,6 +351,9 @@ export default function AdminVerificationQueue() {
                     <td className="px-4 py-2.5 text-slate-600">{r.requester_name}</td>
                     <td className="px-4 py-2.5 text-slate-600">
                       {r.accepted_count} accepted / {r.pending_count} pending
+                      <p className="mt-1 text-[10px]">
+                        {r.delivered_notification_count} delivered · {r.failed_notification_count} failed · {r.current_search_radius_km} km
+                      </p>
                     </td>
                     <td className="px-4 py-2.5">
                       <span

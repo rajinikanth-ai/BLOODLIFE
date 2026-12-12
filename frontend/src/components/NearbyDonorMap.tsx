@@ -16,12 +16,14 @@ import {
   AlertCircle,
   CheckCircle,
 } from 'lucide-react'
-import type { BloodGroup, NearbyDonor } from '../services/dashboard'
-import { getNearbyDonors } from '../services/dashboard'
+import type { BloodGroup, BloodRequest, NearbyDonor } from '../services/dashboard'
+import { getNearbyDonors, requestSpecificDonor } from '../services/dashboard'
 import 'leaflet/dist/leaflet.css'
 
 interface NearbyDonorMapProps {
   city: string
+  requests: BloodRequest[]
+  onCoordinationSent?: () => void
 }
 
 interface Coordinates {
@@ -36,7 +38,7 @@ const bloodGroups: BloodGroup[] = [
 
 const radiusOptions = [5, 10, 25, 50, 100]
 
-export default function NearbyDonorMap({ city }: NearbyDonorMapProps) {
+export default function NearbyDonorMap({ city, requests, onCoordinationSent }: NearbyDonorMapProps) {
   const [donors, setDonors] = useState<NearbyDonor[]>([])
   const [coordinates, setCoordinates] = useState<Coordinates | null>(null)
   const [searchCity, setSearchCity] = useState(city || 'Bengaluru')
@@ -48,6 +50,10 @@ export default function NearbyDonorMap({ city }: NearbyDonorMapProps) {
   const [searched, setSearched] = useState(false)
   const [selectedDonor, setSelectedDonor] = useState<NearbyDonor | null>(null)
   const [contactModalOpen, setContactModalOpen] = useState(false)
+  const activeRequests = requests.filter((request) => request.status === 'open' || request.status === 'matched')
+  const [selectedRequestId, setSelectedRequestId] = useState<number | null>(null)
+  const [sendingRequest, setSendingRequest] = useState(false)
+  const [coordinationFeedback, setCoordinationFeedback] = useState('')
 
   const [prevCity, setPrevCity] = useState(city)
 
@@ -142,6 +148,38 @@ export default function NearbyDonorMap({ city }: NearbyDonorMapProps) {
   const handleCitySearch = (e: React.FormEvent) => {
     e.preventDefault()
     void executeSearch()
+  }
+
+  const sendCoordinationRequest = async () => {
+    if (!selectedDonor || selectedRequestId === null) {
+      setCoordinationFeedback('Choose an active blood request first.')
+      return
+    }
+    setSendingRequest(true)
+    setCoordinationFeedback('')
+    try {
+      const result = await requestSpecificDonor(selectedRequestId, selectedDonor.id)
+      setCoordinationFeedback(
+        result.delivery_status === 'DELIVERED'
+          ? result.already_exists
+            ? `This donor already has a request for this case (${result.status.toLowerCase()}). No duplicate was created; inbox delivery is confirmed.`
+            : 'Request sent. Delivery to the donor’s BloodLife inbox is confirmed; phone details remain private until the donor accepts.'
+          : result.delivery_status === 'SKIPPED_BY_DONOR_PREFERENCE'
+            ? 'Request recorded, but notification was skipped because of the donor’s preferences. Phone details remain private.'
+            : result.delivery_status === 'FAILED'
+              ? 'The request is recorded, but notification delivery failed. The donor can retry it from their Notifications panel.'
+              : `The request is recorded, but notification status is ${result.delivery_status}. Phone details remain private.`,
+      )
+      onCoordinationSent?.()
+    } catch (err: unknown) {
+      const message =
+        typeof err === 'object' && err !== null && 'response' in err
+          ? (err as { response?: { data?: { detail?: string } } }).response?.data?.detail
+          : undefined
+      setCoordinationFeedback(typeof message === 'string' ? message : 'Unable to send the request. Please retry.')
+    } finally {
+      setSendingRequest(false)
+    }
   }
 
   // Initial auto-search on mount if city is provided
@@ -426,6 +464,12 @@ export default function NearbyDonorMap({ city }: NearbyDonorMapProps) {
                     Available
                   </span>
                 </div>
+                <p className="mt-3 flex items-center gap-1 text-[11px] font-semibold">
+                  <ShieldCheck size={13} className={donor.is_verified ? 'text-emerald-600' : 'text-slate-400'} />
+                  <span className={donor.is_verified ? 'text-emerald-700' : 'text-slate-500'}>
+                    {donor.is_verified ? 'Verified account' : 'Approved account · email not verified'}
+                  </span>
+                </p>
 
                 <div className="mt-4 space-y-1.5 border-t border-slate-200/60 pt-3 text-xs text-slate-600">
                   <div className="flex items-center gap-2">
@@ -504,13 +548,38 @@ export default function NearbyDonorMap({ city }: NearbyDonorMapProps) {
                 How to request this donor:
               </p>
               <ol className="list-decimal space-y-1 pl-4">
-                <li>Submit an emergency blood request using the request form.</li>
-                <li>BloodLife automatically notifies compatible registered donors in your area.</li>
-                <li>Interested donors confirm availability, and hospital coordination details are shared securely.</li>
+                <li>Select one of your active blood requests below.</li>
+                <li>BloodLife revalidates this donor’s eligibility before creating a donor-specific request.</li>
+                <li>Interested donors confirm availability; contact details stay hidden until the authorized coordination stage.</li>
               </ol>
+              <label className="block pt-2 font-semibold text-slate-800" htmlFor="coordination-request">Active request</label>
+              <select
+                id="coordination-request"
+                value={selectedRequestId ?? ''}
+                onChange={(event) => setSelectedRequestId(event.target.value ? Number(event.target.value) : null)}
+                disabled={!activeRequests.length || sendingRequest}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+              >
+                <option value="">Select a request</option>
+                {activeRequests.map((request) => (
+                  <option key={request.id} value={request.id}>
+                    #{request.id} · {request.blood_group} · {request.hospital_name} · {request.status}
+                  </option>
+                ))}
+              </select>
+              {!activeRequests.length && <p className="text-amber-800">Create an active blood request before contacting a donor.</p>}
+              {coordinationFeedback && <p role="status" className="rounded-lg bg-white p-2 text-xs">{coordinationFeedback}</p>}
             </div>
 
             <div className="mt-6 flex justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => void sendCoordinationRequest()}
+                disabled={!activeRequests.length || sendingRequest}
+                className="rounded-xl bg-red-600 px-5 py-2.5 text-xs font-bold text-white disabled:opacity-50"
+              >
+                {sendingRequest ? 'Sending…' : 'Send Request'}
+              </button>
               <button
                 type="button"
                 onClick={() => setContactModalOpen(false)}

@@ -87,6 +87,7 @@ def test_complete_two_stage_approval_and_verification():
             "latitude": 12.9716,
             "longitude": 77.5946,
             "discovery_consent": True,
+            "emergency_available": True,
             "last_donation_date": None
         })
         assert prof_res.status_code in (200, 201), f"Donor profile creation failed: {prof_res.text}"
@@ -439,7 +440,8 @@ def test_clarification_and_rejection_flows():
             "locality": "Koramangala",
             "latitude": 12.9352,
             "longitude": 77.6245,
-            "discovery_consent": True
+            "discovery_consent": True,
+            "emergency_available": True,
         })
 
         # Request

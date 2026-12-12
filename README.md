@@ -25,10 +25,13 @@ Built to support **United Nations Sustainable Development Goals (SDG 3: Good Hea
 
 ### 🚨 Emergency Blood Requests
 - Create and manage blood requests.
-- Find potential donors.
+- Find potential donors using approval, availability, consent, emergency preference, deferral, profile completeness and search-radius checks.
+- Request one donor directly and track delivery, acceptance, decline, expiry or failure without exposing contact details prematurely.
+- Select Whole Blood, PRBC, Platelets, Plasma (FFP) or Cryoprecipitate; multiple selections are subject to the treating team's instructions.
 - Donor acceptance and decline workflow.
 - Requester and donor coordination.
-- Donation lifecycle tracking.
+- Request and donation lifecycle tracking, including search-radius escalation.
+- In-app notification delivery status and retry tracking. Delivery confirmation means the BloodLife inbox record was committed; this does not represent SMS, email or push delivery.
 
 ### 🛡️ Security and Trust
 - Secure password hashing.
@@ -40,10 +43,16 @@ Built to support **United Nations Sustainable Development Goals (SDG 3: Good Hea
 
 ### 📊 Platform Management
 - Administrative dashboard.
+- Admin member account details and emergency monitoring.
 - Blood request management.
 - Donation lifecycle monitoring.
 - Notifications and analytics.
 - Reports and donation certificates.
+- English, Hindi and Tamil platform-help chatbot. It does not provide medical advice.
+
+> Whole Blood is collected before component separation. A treating doctor or blood bank must confirm the clinically required component and transfusion compatibility.
+
+Database updates for the enhancement are applied as idempotent additive schema changes during backend startup, preserving the existing deployment flow.
 
 ---
 
